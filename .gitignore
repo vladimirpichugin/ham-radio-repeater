@@ -1,0 +1,15 @@
+.idea/
+.venv/
+.uv-cache/
+.tools/
+.pytest_cache/
+.ruff_cache/
+__pycache__/
+*.py[cod]
+build/
+dist/
+.qa/
+.coverage
+htmlcov/
+*.log
+*.wav

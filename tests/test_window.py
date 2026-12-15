@@ -1,0 +1,141 @@
+"""Offscreen Qt interaction tests. The only radio in these tests is a simulator."""
+
+import os
+from dataclasses import replace
+from time import monotonic
+
+import pytest
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication, QCheckBox, QSpinBox
+
+from repeater import window
+from repeater.archive import Archive, ArchiveConfig
+from repeater.engine import State
+from repeater.hardware import HardwareConfig
+from repeater.profiles import Profile, Profiles
+
+DEVICES = ({"mic": "Вход"}, {"tx": "Станция", "local": "Динамики"}, {"COM1": "USB (COM1)"})
+HARDWARE = HardwareConfig(input_id="mic", output_id="tx", port="COM1")
+
+
+@pytest.fixture(scope="module")
+def app():
+    os.environ["QT_QPA_PLATFORM"] = "offscreen"
+    return QApplication.instance() or QApplication([])
+
+
+@pytest.fixture
+def ui(app, monkeypatch, tmp_path):
+    profiles = Profiles(tmp_path / "profiles.json")
+    monkeypatch.setattr(window, "discover", lambda: DEVICES)
+    monkeypatch.setattr(window, "play_local", lambda *args: pytest.fail("Unexpected playback"))
+    monkeypatch.setattr("repeater.engine.Radio", lambda *args: pytest.fail("Radio opened"))
+    panel = window.Window(profiles)
+    panel.show()
+    try:
+        yield panel
+    finally:
+        monkeypatch.setattr(panel, "_can_discard", lambda: True)
+        panel.close()
+        idle(panel)
+
+
+def idle(panel):
+    deadline = monotonic() + 4
+    while panel.job and monotonic() < deadline:
+        QTest.qWait(20)
+    assert panel.job is None
+
+
+def test_open_all_pages_and_emergency_stop(ui):
+    assert ui.mode.currentData() is True
+    assert ui.forms.profile() == Profile()
+    for i in range(ui.stack.count()):
+        ui.nav.button(i).click()
+        assert ui.stack.currentIndex() == i
+    ui.nav.button(0).click()
+    ui.start.click()
+    assert not ui.forms.scan.isEnabled()
+    assert not ui.start.isEnabled()
+    assert ui.session.simulate
+    ui.nav.button(3).click()
+    ui.emergency.click()
+    idle(ui)
+    assert ui.session.status.state == State.STOPPED
+    assert ui.session.cancelled.is_set()
+    assert ui.start.isEnabled()
+    assert ui.forms.scan.isEnabled()
+
+
+def test_save_fields_and_load_another_profile_always_disarms(ui):
+    forms = ui.forms
+    forms.load(Profile(hardware=HARDWARE))
+    ui.mode.setCurrentIndex(1)
+    forms.scan.click()
+    idle(ui)
+    assert forms.outputs.currentText() == "Станция"
+    assert forms.profile().hardware == HARDWARE
+    field = forms.controls["limits", "tot_seconds"]
+    beep = forms.controls["audio", "beep"]
+    assert isinstance(field, QSpinBox) and isinstance(beep, QCheckBox)
+    field.setValue(20)
+    beep.setChecked(True)
+    ui.save.click()
+    saved = Profiles(ui.profiles.path).items[ui.name]
+    assert saved.limits.tot_seconds == 20
+    assert saved.audio.beep
+    ui.profiles.save("Новый", Profile())
+    ui._load("Новый")
+    assert ui.mode.currentData()
+    assert forms.profile() == Profile()
+
+
+def test_no_hardware_without_discovery_and_explicit_confirmation(ui, monkeypatch):
+    errors, dialogs = [], []
+    monkeypatch.setattr(ui, "_error", errors.append)
+    monkeypatch.setattr(ui, "_confirm", lambda text: dialogs.append(text) or False)
+    ui.forms.load(Profile(hardware=HARDWARE))
+    ui.mode.setCurrentIndex(1)
+    ui.start.click()
+    assert ui.job is None
+    assert errors and not dialogs
+    ui.forms.scan.click()
+    idle(ui)
+    ui.start.click()
+    assert ui.job is None
+    assert "USB (COM1)" in dialogs[0]
+
+
+def test_preview_isolated_from_active_and_saved_tx_routes(ui, monkeypatch):
+    played, errors = [], []
+    monkeypatch.setattr(ui, "_error", errors.append)
+    monkeypatch.setattr(window, "play_local", lambda *args: played.append(args))
+    forms = ui.forms
+    forms.fill_devices(DEVICES, HARDWARE)
+    forms.speakers.setCurrentIndex(1)
+    forms.tone.click()
+    assert errors and not ui.job
+    forms.speakers.setCurrentIndex(2)
+    forms.tone.click()
+    idle(ui)
+    assert len(played) == 1
+    assert played[0][1:3] == ("local", "tx")
+    ui.profiles.save("Другой", Profile(hardware=replace(HARDWARE, output_id="local")))
+    forms.tone.click()
+    assert len(errors) == 2 and not ui.job
+
+
+def test_archive_list_and_confirmed_delete(ui, monkeypatch):
+    archive = Archive(ArchiveConfig(enabled=True), ui.default_archive)
+    path = archive.save(bytes(960))
+    assert path is not None
+    ui.nav.button(4).click()
+    assert ui.forms.recordings.count() == 1
+    ui.forms.recordings.setCurrentRow(0)
+    monkeypatch.setattr(ui, "_confirm", lambda text: False)
+    ui.forms.remove.click()
+    assert path.is_file()
+    monkeypatch.setattr(ui, "_confirm", lambda text: True)
+    ui.forms.remove.click()
+    assert not path.exists()
+    assert ui.forms.recordings.count() == 0

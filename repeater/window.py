@@ -10,7 +10,7 @@ from pathlib import Path
 from threading import Event
 from time import monotonic
 
-from PySide6.QtCore import QSize, Qt, QTimer
+from PySide6.QtCore import Qt, QTimer, Signal
 from PySide6.QtGui import QCloseEvent
 from PySide6.QtWidgets import (
     QButtonGroup,
@@ -32,23 +32,19 @@ from PySide6.QtWidgets import (
 from . import __version__
 from .archive import Archive
 from .audio import render
+from .diagnostics import Journal
 from .engine import Session, State, Status
 from .forms import Forms, button, card, column, combo, label, row
 from .hardware import discover
+from .logview import LogView
 from .meter import Meters
 from .preview import play_local
 from .profiles import Profile, Profiles, export_profile, import_profile
 from .protection import Budget
 from .style import STYLE, icon
 
-_NAV = (
-    ("dash", "Обзор"),
-    ("plug", "Оборудование"),
-    ("audio", "Аудио и VOX"),
-    ("shield", "Защита"),
-    ("archive", "Архив"),
-    ("profile", "Профили"),
-)
+logger = logging.getLogger(__name__)
+_NAV = ("Обзор", "Оборудование", "Аудио и VOX", "Защита", "Архив", "Профили", "Диагностика")
 _TX = {State.KEY, State.PLAY, State.TAIL}
 
 
@@ -58,8 +54,12 @@ def _clock(seconds: float) -> str:
 
 
 class Window(QMainWindow):
-    def __init__(self, profiles: Profiles):
+    failure = Signal(str)
+
+    def __init__(self, profiles: Profiles, journal: Journal):
         super().__init__()
+        self.journal = journal
+        self.failure.connect(self._show_error, Qt.ConnectionType.QueuedConnection)
         self.profiles = profiles
         self.default_archive = profiles.path.parent / "recordings"
         self.budgets = {True: Budget(), False: Budget()}
@@ -67,6 +67,7 @@ class Window(QMainWindow):
         self._events: deque[str] = deque(maxlen=400)
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="Repeater")
         self.job: Future | None = None
+        self._operation = ""
         self._cancel = Event()
         self._closing = False
         self._began = 0.0
@@ -90,6 +91,7 @@ class Window(QMainWindow):
         self.stack = QStackedWidget()
         main.addWidget(self.stack, 1)
         self.forms = Forms()
+        self.diagnostics = LogView(journal)
         for page in (
             self._dashboard(),
             self.forms.hardware,
@@ -97,6 +99,7 @@ class Window(QMainWindow):
             self.forms.protection,
             self.forms.archive,
             self._profiles_page(),
+            self.diagnostics,
         ):
             self.stack.addWidget(page)
         self.nav.idClicked.connect(self._navigate)
@@ -113,7 +116,9 @@ class Window(QMainWindow):
         bar = self.statusBar()
         bar.messageChanged.connect(lambda text: bar.setVisible(bool(text)))
         bar.hide()
-        self._log("Программа готова. Симулятор работает без подключения к станции.")
+        self._log("Программа запущена.")
+        if journal.path is None:
+            self._event("Не удалось открыть файл журнала. Ошибки доступны в разделе «Диагностика».")
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
         self.timer.start(50)
@@ -131,15 +136,13 @@ class Window(QMainWindow):
         layout.addLayout(row(mark, brand))
         layout.addSpacing(28)
         self.nav = QButtonGroup(self)
-        for i, (key, title) in enumerate(_NAV):
-            item = button(f"  {title}", "nav")
-            item.setIcon(icon(key))
-            item.setIconSize(QSize(20, 20))
+        for i, title in enumerate(_NAV):
+            item = button(title, "nav")
             item.setCheckable(True)
             self.nav.addButton(item, i)
             layout.addWidget(item)
         layout.addStretch()
-        layout.addWidget(label(f"  Версия {__version__}  ·  Прототип", "version"))
+        layout.addWidget(label(f"Версия {__version__}", "version"))
         return rail
 
     def _header(self):
@@ -149,8 +152,7 @@ class Window(QMainWindow):
         self.profiles_box.setFixedWidth(154)
         self.profiles_box.setAccessibleName("Текущий профиль")
         self.save = button("Сохранить")
-        self.emergency = button(" Аварийный стоп", "danger")
-        self.emergency.setIcon(icon("alert", "#b13636"))
+        self.emergency = button("Аварийный стоп", "danger")
         self.emergency.setShortcut("Esc")
         self.emergency.setToolTip("Остановить сеанс и снять PTT (Esc)")
         self.emergency.clicked.connect(lambda: self._stop(emergency=True))
@@ -169,11 +171,9 @@ class Window(QMainWindow):
         self.mode.addItem("Радиостанция", False)
         self.mode.setAccessibleName("Режим работы")
         self.mode.currentIndexChanged.connect(self._mode_changed)
-        self.start = button(" Запустить", "primary")
-        self.start.setIcon(icon("play", "white"))
+        self.start = button("Запустить", "primary")
         self.start.clicked.connect(self._start)
-        self.stop = button(" Остановить")
-        self.stop.setIcon(icon("stop", "#526d83"))
+        self.stop = button("Остановить")
         self.stop.clicked.connect(lambda: self._stop())
         box.addLayout(row(self.state, self.mode, self.start, self.stop))
         self.mode_info = label("")
@@ -193,8 +193,15 @@ class Window(QMainWindow):
             child.addWidget(value)
             metrics.addWidget(tile, 1)
         layout.addLayout(metrics)
-        journal, panel = card("Журнал событий")
+        journal, panel = card()
+        details = button("Открыть журнал")
+        details.clicked.connect(lambda: self._navigate(self.stack.indexOf(self.diagnostics)))
+        heading = row(label("События", "heading"))
+        heading.addStretch()
+        heading.addWidget(details)
+        panel.addLayout(heading)
         self.log = QPlainTextEdit()
+        self.log.setAccessibleName("События")
         self.log.setReadOnly(True)
         self.log.setMaximumBlockCount(400)
         self.log.setMinimumHeight(60)
@@ -207,8 +214,7 @@ class Window(QMainWindow):
         frame, box = card("Управление профилями")
         box.addWidget(
             label(
-                "Выберите профиль в верхней части окна. Изменения сохраняются по кнопке "
-                "«Сохранить» и перед запуском. При смене профиля включается симулятор.",
+                "При запуске сеанса программа сохраняет профиль. Смена профиля включает симулятор.",
                 wrap=True,
             )
         )
@@ -221,8 +227,7 @@ class Window(QMainWindow):
         frame, box = card("Обмен настройками")
         box.addWidget(
             label(
-                "В JSON входят оборудование, аудио, VOX и защита. Путь к архиву и его "
-                "настройки остаются на этом компьютере.",
+                "Настройки архива остаются на этом компьютере.",
                 wrap=True,
             )
         )
@@ -235,19 +240,21 @@ class Window(QMainWindow):
 
     def _navigate(self, index: int):
         self.nav.button(index).setChecked(True)
-        self.title.setText(_NAV[index][1])
+        self.title.setText(_NAV[index])
         self.stack.setCurrentIndex(index)
         if index == 0:
             self._display()
         if index == 4 and not self.job:
             self._entries()
+        if self.stack.currentWidget() is self.diagnostics:
+            self.diagnostics.refresh()
 
     def _mode_changed(self):
         sim = self.mode.currentData()
         self.mode_info.setText(
-            "Синтетический сигнал  ·  Без звука, архива и управления PTT"
+            "Симулятор не включает звук, запись в архив и PTT."
             if sim
-            else "Реальный выход в эфир  ·  Проверьте подключение и полярность PTT"
+            else "Перед выходом в эфир проверьте подключение и полярность PTT."
         )
         self.mode_info.setStyleSheet("color: #087762;" if sim else "color: #ad3b30;")
         self.session = None
@@ -291,8 +298,24 @@ class Window(QMainWindow):
         )
 
     def _error(self, exc: Exception):
-        self._log(f"Ошибка · {exc}")
-        QMessageBox.warning(self, "Проверьте настройки", str(exc))
+        context = self._operation or self.title.text()
+        logger.error("Ошибка в разделе «%s».", context, exc_info=exc, stacklevel=2)
+        self._show_error(str(exc) or type(exc).__name__)
+
+    def _show_error(self, message: str):
+        self._event(f"Ошибка. {message}")
+        box = QMessageBox(self)
+        box.setWindowTitle("Ошибка")
+        box.setIcon(QMessageBox.Icon.Warning)
+        box.setTextFormat(Qt.TextFormat.PlainText)
+        box.setText(message)
+        if self.journal.last_error:
+            box.setDetailedText(self.journal.last_error.text)
+        box.setStandardButtons(QMessageBox.StandardButton.Ok)
+        details = box.addButton("Открыть журнал", QMessageBox.ButtonRole.ActionRole)
+        box.exec()
+        if box.clickedButton() is details:
+            self._navigate(self.stack.indexOf(self.diagnostics))
 
     def _with_profile(self, action):
         try:
@@ -400,11 +423,15 @@ class Window(QMainWindow):
             )
             return
         self._cancel.clear()
+        self._operation = "Прослушивание"
         self._busy(True)
-        self.statusBar().showMessage("Прослушивание · Esc для остановки")
+        self.statusBar().showMessage("Нажмите Esc, чтобы остановить прослушивание.")
+        logger.debug("Запуск локального прослушивания.")
         self.job = self._pool.submit(lambda: play_local(source(), output, station, self._cancel))
 
     def _scan(self):
+        self._operation = "Поиск устройств"
+        logger.debug("Поиск аудиоустройств и COM-портов.")
         self._busy(True)
         self.forms.info.setText("Поиск устройств…")
         self.job = self._pool.submit(discover)
@@ -412,7 +439,7 @@ class Window(QMainWindow):
     def _busy(self, busy: bool):
         for i in range(1, self.stack.count()):
             page = self.stack.widget(i)
-            if page is not None:
+            if page is not None and page is not self.diagnostics:
                 page.setEnabled(not busy)
         for widget in (self.mode, self.profiles_box, self.save, self.start):
             widget.setEnabled(not busy)
@@ -439,9 +466,9 @@ class Window(QMainWindow):
                 return
             polarity = "обратная" if hw.ptt_inverted else "прямая"
             if not self._confirm(
-                f"Разрешить реальную передачу через {hw.port} · {ports[hw.port]}?\n"
-                f"PTT · {hw.ptt}, полярность {polarity}\n"
-                f"RX · {self.forms.inputs.currentText()}\nTX · {self.forms.outputs.currentText()}\n"
+                f"Разрешить передачу через {hw.port} ({ports[hw.port]})?\n"
+                f"Линия PTT {hw.ptt}, полярность {polarity}\n"
+                f"Вход RX  {self.forms.inputs.currentText()}\nВыход TX  {self.forms.outputs.currentText()}\n"
                 "Проверьте подключение, уровни PTT и аппаратный TOT станции."
             ):
                 return
@@ -461,9 +488,12 @@ class Window(QMainWindow):
             self._log("Аварийный останов" if emergency else "Запрошен останов")
             self.statusBar().showMessage("Остановка…")
 
-    def _log(self, message: str):
+    def _event(self, message: str):
         self._events.append(f"{datetime.now():%H:%M:%S}   {message}")
-        logging.info("%s", message)
+
+    def _log(self, message: str):
+        self._event(message)
+        logger.info("%s", message, stacklevel=2)
 
     def _display(self):
         status = self.session.status if self.session else Status(state=State.STOPPED)
@@ -486,11 +516,15 @@ class Window(QMainWindow):
             self.log.appendPlainText(self._events.popleft())
         if self.stack.currentIndex() == 0 and self.job:
             self._display()
+        if self.stack.currentWidget() is self.diagnostics:
+            self.diagnostics.refresh()
         if self.job and self.job.done():
             job, self.job = self.job, None
             self._busy(False)
             self.statusBar().clearMessage()
             if self._closing:
+                if error := job.exception():
+                    logger.error("Сбой фоновой операции при выходе.", exc_info=error)
                 self.close()
                 return
             try:
@@ -499,11 +533,13 @@ class Window(QMainWindow):
                     self.forms.fill_devices(result, self.forms.profile().hardware)
                     counts = [len(d) for d in result]
                     self.forms.info.setText(
-                        f"Входы · {counts[0]}    Выходы · {counts[1]}    COM · {counts[2]}"
+                        f"Входов {counts[0]}, выходов {counts[1]}, COM-портов {counts[2]}."
                     )
             except Exception as exc:
                 self.forms.info.setText("Проверьте подключение устройств.")
                 self._error(exc)
+            finally:
+                self._operation = ""
 
     def closeEvent(self, event: QCloseEvent):
         if self.job:

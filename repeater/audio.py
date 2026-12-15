@@ -16,7 +16,7 @@ _FLOOR_DB = -120.0
 def _integer(name: str, value: int, low: int, high: int) -> None:
     # bool is a subclass of int, but JSON true/false are never valid durations.
     if type(value) is not int or not low <= value <= high:
-        raise ValueError(f"{name} — целое число от {low} до {high}")
+        raise ValueError(f"Для параметра „{name}“ укажите целое число от {low} до {high}.")
 
 
 @dataclass(frozen=True)

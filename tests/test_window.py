@@ -10,6 +10,7 @@ from PySide6.QtWidgets import QApplication, QCheckBox, QSpinBox
 
 from repeater import window
 from repeater.archive import Archive, ArchiveConfig
+from repeater.diagnostics import Journal
 from repeater.engine import State
 from repeater.hardware import HardwareConfig
 from repeater.profiles import Profile, Profiles
@@ -30,14 +31,15 @@ def ui(app, monkeypatch, tmp_path):
     monkeypatch.setattr(window, "discover", lambda: DEVICES)
     monkeypatch.setattr(window, "play_local", lambda *args: pytest.fail("Unexpected playback"))
     monkeypatch.setattr("repeater.engine.Radio", lambda *args: pytest.fail("Radio opened"))
-    panel = window.Window(profiles)
-    panel.show()
-    try:
-        yield panel
-    finally:
-        monkeypatch.setattr(panel, "_can_discard", lambda: True)
-        panel.close()
-        idle(panel)
+    with Journal(tmp_path / "events.log") as journal:
+        panel = window.Window(profiles, journal)
+        panel.show()
+        try:
+            yield panel
+        finally:
+            monkeypatch.setattr(panel, "_can_discard", lambda: True)
+            panel.close()
+            idle(panel)
 
 
 def idle(panel):
@@ -58,6 +60,11 @@ def test_open_all_pages_and_emergency_stop(ui):
     assert not ui.forms.scan.isEnabled()
     assert not ui.start.isEnabled()
     assert ui.session.simulate
+    ui.nav.button(ui.stack.indexOf(ui.diagnostics)).click()
+    assert ui.diagnostics.debug.isEnabled()
+    ui.diagnostics.debug.click()
+    assert ui.journal.debug
+    assert "Симуляция запущена" in ui.diagnostics.log.toPlainText()
     ui.nav.button(3).click()
     ui.emergency.click()
     idle(ui)
@@ -65,6 +72,30 @@ def test_open_all_pages_and_emergency_stop(ui):
     assert ui.session.cancelled.is_set()
     assert ui.start.isEnabled()
     assert ui.forms.scan.isEnabled()
+
+
+def test_failed_device_search_offers_log_and_preserves_original_trace(ui, monkeypatch):
+    def broken_scan():
+        raise OSError("Сбой перечисления устройств")
+
+    details = []
+
+    def inspect_error(box):
+        details.append(box.detailedText())
+        next(b for b in box.buttons() if b.text() == "Открыть журнал").click()
+
+    monkeypatch.setattr(window, "discover", broken_scan)
+    monkeypatch.setattr(window.QMessageBox, "exec", inspect_error)
+    ui.forms.scan.click()
+    ui.nav.button(0).click()
+    idle(ui)
+    assert len(details) == 1
+    assert "in broken_scan" in details[0]
+    assert "Поиск устройств" in details[0]
+    assert "OSError: Сбой перечисления устройств" in details[0]
+    assert ui.stack.currentWidget() is ui.diagnostics
+    ui.diagnostics.errors.click()
+    assert ui.diagnostics.log.toPlainText() == details[0]
 
 
 def test_save_fields_and_load_another_profile_always_disarms(ui):

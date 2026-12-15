@@ -89,7 +89,7 @@ def choices(widget: QComboBox, options: dict[str, str], selected: str):
     for key, name in options.items():
         widget.addItem(name, key)
     if selected and selected not in options:
-        widget.addItem(f"Недоступно · {selected}", selected)
+        widget.addItem(f"Недоступно ({selected})", selected)
     widget.setCurrentIndex(widget.findData(selected))
 
 
@@ -135,7 +135,7 @@ class Forms:
     def _hardware(self):
         page, layout = column()
         self.scan = button("Найти устройства")
-        self.info = label("Для симуляции оборудование не требуется.", wrap=True)
+        self.info = label("", wrap=True)
         layout.addLayout(row(self.scan, self.info))
         self.inputs, self.outputs, self.ports, self.speakers = (combo() for _ in range(4))
         self._group(
@@ -143,13 +143,14 @@ class Forms:
             "Устройства Windows",
             "hardware",
             [
-                ("input_id", "Вход станции · RX", self.inputs),
-                ("output_id", "Выход станции · TX", self.outputs),
+                ("input_id", "Вход станции (RX)", self.inputs),
+                ("output_id", "Выход станции (TX)", self.outputs),
                 ("port", "Порт управления", self.ports),
             ],
         ).addWidget(
             label(
-                "WASAPI · 48 кГц · моно или стерео. Совпадающие имена устройств скрыты.", wrap=True
+                "Нужны устройства WASAPI на 48 кГц (моно или стерео). Устройства с одинаковыми именами скрыты.",
+                wrap=True,
             )
         )
         self._group(
@@ -164,10 +165,11 @@ class Forms:
             ],
         )
         preview, box = card("Локальное прослушивание")
-        box.addWidget(self.speakers)
+        self.speakers.setAccessibleName("Динамики")
+        box.addLayout(row(label("Динамики", ""), self.speakers))
         box.addWidget(
             label(
-                "Для архива и проверки тона укажите отдельные динамики. При запуске программы выбор сбрасывается.",
+                "Выберите выход, свободный от TX во всех профилях. Программа не сохраняет этот выбор.",
                 wrap=True,
             )
         )
@@ -239,7 +241,7 @@ class Forms:
             ],
         ).addWidget(
             label(
-                "Расчёт ведётся по времени PTT. Слишком длинные сообщения пропускаются. "
+                "Лимит учитывает всё время PTT. "
                 "Проверьте независимый аппаратный TOT станции до подключения.",
                 wrap=True,
             )
@@ -266,13 +268,13 @@ class Forms:
         box.addWidget(browse)
         box.addWidget(
             label(
-                "Симулятор записи не сохраняет. В выбранной папке будет создан каталог DIYHamRadioRepeater.",
+                "Программа сохраняет записи станции в подпапке DIYHamRadioRepeater.",
                 wrap=True,
             )
         )
         frame, files = card("Записи")
         self.recordings = QListWidget()
-        self.empty = label("В этом архиве пока нет записей.")
+        self.empty = label("Записей пока нет.")
         self.recordings.setMinimumHeight(140)
         self.refresh = button("Обновить список")
         self.play = button("Прослушать")

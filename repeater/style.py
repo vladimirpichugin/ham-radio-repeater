@@ -9,16 +9,6 @@ from PySide6.QtSvg import QSvgRenderer
 _PATHS = {
     "radio": "M12 12v.01 M8 8a5.66 5.66 0 0 0 0 8 M16 8a5.66 5.66 0 0 1 0 8 "
     "M5 5a10 10 0 0 0 0 14 M19 5a10 10 0 0 1 0 14 M10 22l2-7 2 7",
-    "dash": "M3 4h7v7H3z M14 4h7v4h-7z M3 15h7v5H3z M14 12h7v8h-7z",
-    "plug": "M8 3v5 M16 3v5 M5 8h14v3a7 7 0 0 1-14 0z M12 18v4",
-    "audio": "M2 11v2 M6 7v10 M10 3v18 M14 9v6 M18 6v12 M22 11v2",
-    "shield": "M12 2l8 3v6q0 7-8 11Q4 18 4 11V5z M8 12l3 3 5-6",
-    "archive": "M3 4h18v5H3z M5 9v11h14V9 M10 13h4",
-    "profile": "M3 6h5 M12 6h9 M3 18h10 M17 18h4 M8 4h4v4H8z M13 16h4v4h-4z",
-    "alert": "M8 2h8l6 6v8l-6 6H8l-6-6V8z M12 7v6 M12 17v.1",
-    "play": "M6 4l13 8-13 8z",
-    "stop": "M5 5h14v14H5z",
-    "log": "M3 6h3 M10 6h11 M3 12h3 M10 12h11 M3 18h3 M10 18h11",
 }
 
 

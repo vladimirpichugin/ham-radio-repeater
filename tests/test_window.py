@@ -1,14 +1,17 @@
 """Offscreen Qt interaction tests. The only radio in these tests is a simulator."""
 
 import os
+import tomllib
 from dataclasses import replace
+from pathlib import Path
 from time import monotonic
 
 import pytest
+from PySide6.QtCore import Qt
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QCheckBox, QSpinBox
+from PySide6.QtWidgets import QApplication, QCheckBox, QLabel, QSpinBox
 
-from repeater import window
+from repeater import __version__, window
 from repeater.archive import Archive, ArchiveConfig
 from repeater.diagnostics import Journal
 from repeater.engine import State
@@ -72,6 +75,54 @@ def test_open_all_pages_and_emergency_stop(ui):
     assert ui.session.cancelled.is_set()
     assert ui.start.isEnabled()
     assert ui.forms.scan.isEnabled()
+
+
+def test_about_menu_version_contacts_and_link_failure(ui, monkeypatch):
+    with (Path(__file__).parents[1] / "pyproject.toml").open("rb") as f:
+        project = tomllib.load(f)["project"]
+    assert project["version"] == __version__
+    version = ui.findChild(QLabel, "version")
+    assert version.text() == f"Версия {__version__}"
+    assert ui.about.text() == "О программе"
+    assert ui.about.y() < version.y()
+    actions = [item for item in ui.about.menu().actions() if not item.isSeparator()]
+    assert [item.text() for item in actions[:3]] == [
+        "DIY HAM Radio Repeater",
+        version.text(),
+        "Автор: Vladimir Pichugin",
+    ]
+    assert all(not item.isEnabled() for item in actions[:3])
+    mail, github, copy = actions[3:]
+    assert mail.text() == "Связаться: vladimir@pichug.in"
+    assert github.text() == "GitHub: vladimirpichugin/ham-radio-repeater"
+    urls = []
+    monkeypatch.setattr(
+        window.QDesktopServices,
+        "openUrl",
+        lambda url: urls.append(url.toString()) or len(urls) == 1,
+    )
+    mail.trigger()
+    github.trigger()
+    assert urls == [
+        "mailto:vladimir@pichug.in",
+        "https://github.com/vladimirpichugin/ham-radio-repeater",
+    ]
+    assert "Не удалось открыть" in ui.statusBar().currentMessage()
+    copy.trigger()
+    assert QApplication.clipboard().text() == project["authors"][0]["email"]
+    assert urls[1] == project["urls"]["Repository"]
+
+
+def test_about_menu_keeps_emergency_shortcut_during_session(ui):
+    ui.start.click()
+    assert ui.about.isEnabled()
+    menu = ui.about.menu()
+    menu.popup(ui.about.mapToGlobal(ui.about.rect().topLeft()))
+    assert menu.isVisible()
+    QTest.keyClick(menu, Qt.Key.Key_Escape)
+    assert not menu.isVisible()
+    assert ui.session.cancelled.is_set()
+    idle(ui)
 
 
 def test_failed_device_search_offers_log_and_preserves_original_trace(ui, monkeypatch):

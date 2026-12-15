@@ -1,6 +1,7 @@
 [project]
 name = "ham-radio-repeater"
-version = "0.1.1"
+version = "0.1.2"
+authors = [{ name = "Vladimir Pichugin", email = "vladimir@pichug.in" }]
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "numpy>=2.5.5",
@@ -9,6 +10,9 @@ dependencies = [
     "pyserial>=3.5",
     "pyside6-essentials>=6.12.1",
 ]
+
+[project.urls]
+Repository = "https://github.com/vladimirpichugin/ham-radio-repeater"
 
 [tool.ruff]
 line-length = 100

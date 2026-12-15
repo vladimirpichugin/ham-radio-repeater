@@ -10,9 +10,10 @@ from pathlib import Path
 from threading import Event
 from time import monotonic
 
-from PySide6.QtCore import Qt, QTimer, Signal
-from PySide6.QtGui import QCloseEvent
+from PySide6.QtCore import QEvent, QObject, Qt, QTimer, QUrl, Signal
+from PySide6.QtGui import QCloseEvent, QDesktopServices, QKeyEvent
 from PySide6.QtWidgets import (
+    QApplication,
     QButtonGroup,
     QFileDialog,
     QFrame,
@@ -21,6 +22,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QListWidgetItem,
     QMainWindow,
+    QMenu,
     QMessageBox,
     QPlainTextEdit,
     QSizePolicy,
@@ -46,6 +48,8 @@ from .style import STYLE, icon
 logger = logging.getLogger(__name__)
 _NAV = ("Обзор", "Оборудование", "Аудио и VOX", "Защита", "Архив", "Профили", "Диагностика")
 _TX = {State.KEY, State.PLAY, State.TAIL}
+_EMAIL = "vladimir@pichug.in"
+_REPOSITORY = "vladimirpichugin/ham-radio-repeater"
 
 
 def _clock(seconds: float) -> str:
@@ -142,8 +146,51 @@ class Window(QMainWindow):
             self.nav.addButton(item, i)
             layout.addWidget(item)
         layout.addStretch()
-        layout.addWidget(label(f"Версия {__version__}", "version"))
+        version = f"Версия {__version__}"
+        self.about = button("О программе", "about")
+        self.about.setMenu(self._about_menu(version))
+        layout.addWidget(self.about)
+        layout.addWidget(label(version, "version"))
         return rail
+
+    def _about_menu(self, version: str) -> QMenu:
+        menu = QMenu(self.about)
+        menu.setObjectName("aboutMenu")
+        menu.installEventFilter(self)
+        title = menu.addAction(self.windowTitle())
+        font = title.font()
+        font.setBold(True)
+        title.setFont(font)
+        title.setEnabled(False)
+        menu.addAction(version).setEnabled(False)
+        menu.addAction("Автор: Vladimir Pichugin").setEnabled(False)
+        menu.addSeparator()
+        mail = menu.addAction(f"Связаться: {_EMAIL}")
+        mail.triggered.connect(lambda: self._open_link(f"mailto:{_EMAIL}"))
+        github = menu.addAction(f"GitHub: {_REPOSITORY}")
+        github.triggered.connect(lambda: self._open_link(f"https://github.com/{_REPOSITORY}"))
+        menu.addAction("Копировать адрес почты").triggered.connect(self._copy_email)
+        return menu
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        # A popup grabs the keyboard, including the window's emergency shortcut.
+        if (
+            event.type() == QEvent.Type.KeyPress
+            and isinstance(event, QKeyEvent)
+            and event.key() == Qt.Key.Key_Escape
+            and watched is self.about.menu()
+        ):
+            self.emergency.click()
+        return super().eventFilter(watched, event)
+
+    def _open_link(self, url: str) -> None:
+        if not QDesktopServices.openUrl(QUrl(url)):
+            logger.warning("Не удалось открыть ссылку %s", url)
+            self.statusBar().showMessage(f"Не удалось открыть {url}", 6000)
+
+    def _copy_email(self) -> None:
+        QApplication.clipboard().setText(_EMAIL)
+        self.statusBar().showMessage("Адрес почты скопирован", 2200)
 
     def _header(self):
         self.title = label("Обзор", "title")

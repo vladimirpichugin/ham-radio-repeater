@@ -32,7 +32,7 @@ QWidget { color: #172f46; font: 14px "Segoe UI"; }
 QMainWindow, #body, QScrollArea, QScrollArea > QWidget > QWidget { background: #f2f5f8; }
 QFrame#rail { background: #11263c; }
 QLabel#brand { color: white; font-size: 17px; font-weight: 700; }
-QLabel#version { color: #9eb4c9; font-size: 13px; }
+QLabel#version { color: #9eb4c9; font-size: 13px; padding-left: 10px; }
 QLabel#title { font-size: 26px; font-weight: 700; }
 QLabel#heading { font-size: 17px; font-weight: 650; }
 QLabel#big { font-size: 23px; font-weight: 650; }
@@ -49,12 +49,18 @@ QPushButton#primary { color: white; background: #087762; border-color: #087762; 
 QPushButton#primary:hover { background: #045c4c; }
 QPushButton#danger { color: #b13636; border-color: #e2aaaa; background: #fff7f7; }
 QPushButton#danger:hover { background: #ffe4e4; }
-QPushButton#nav {
+QPushButton#nav, QPushButton#about {
     text-align: left; min-height: 44px; padding-left: 13px; color: #c8d7e4;
     font-weight: 500; border: none; background: transparent; border-radius: 7px;
 }
-QPushButton#nav:hover { background: #1b3851; }
+QPushButton#nav:hover, QPushButton#about:hover, QPushButton#about:focus,
+QPushButton#about:pressed { background: #1b3851; }
 QPushButton#nav:checked { color: white; background: #245067; font-weight: 650; }
+QMenu#aboutMenu { background: white; border: 1px solid #c9d6e0; padding: 5px; }
+QMenu#aboutMenu::item { padding: 8px 13px; color: #087762; border-radius: 5px; }
+QMenu#aboutMenu::item:disabled { color: #40596e; padding: 4px 13px; }
+QMenu#aboutMenu::item:selected { background: #e1f3f0; color: #15695a; }
+QMenu#aboutMenu::separator { height: 1px; background: #dfe6ee; margin: 6px 12px; }
 QPushButton:focus, QComboBox:focus, QSpinBox:focus, QLineEdit:focus { border-color: #098270; }
 QPushButton#primary:disabled, QPushButton#danger:disabled, QPushButton:disabled,
 QComboBox:disabled, QSpinBox:disabled, QLineEdit:disabled {

@@ -128,6 +128,23 @@ def test_new_reception_cancels_pending_message(bench):
     assert bench.events.count("key") == 1
 
 
+def test_queued_input_is_checked_before_keying_without_losing_the_pending_clip(bench):
+    original = bench.set_ptt
+    delayed = []
+
+    def guard(active):
+        if active and not delayed:
+            delayed.append(True)
+            raise protection.InputPending
+        original(active)
+
+    bench.set_ptt = guard
+    bench.session.run()
+    assert delayed
+    assert bench.played == [SPEECH * 5]
+    assert bench.events.count("key") == bench.events.count("release") == 1
+
+
 def test_slow_dsp_does_not_block_reception_or_transmit_stale_audio(bench, monkeypatch):
     slow = Future()
     monkeypatch.setattr(bench, "submit", lambda *args: slow)

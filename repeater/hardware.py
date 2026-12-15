@@ -18,6 +18,7 @@ from serial import win32
 from serial.tools import list_ports
 
 from .audio import RATE, SAMPLES, level_db
+from .protection import InputPending
 
 # PKEY_DeviceInterface_FriendlyName survives renaming the Windows endpoint.
 _ADAPTER_NAME = "{026E516E-B814-414B-83CD-856D6FEF4822} 2"
@@ -211,8 +212,9 @@ class Radio:
                 return
             if active:
                 with self._ready:
+                    if self._frames:
+                        raise InputPending
                     self._receiving = False
-                    self._frames.clear()
             self._port.drive(self.config.ptt, active != self.config.ptt_inverted)
 
     def reset_input(self):

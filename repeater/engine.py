@@ -13,7 +13,7 @@ from .archive import Archive
 from .audio import RATE, Detector, gain, render
 from .hardware import Radio
 from .profiles import Profile
-from .protection import PTT, Blocked, Budget
+from .protection import PTT, Blocked, Budget, InputPending
 from .simulator import Simulator
 
 
@@ -146,6 +146,8 @@ class Session:
             if pending and monotonic() >= pending.ready_at and pending.sound.done():
                 try:
                     self._transmit(radio, pending.sound.result())
+                except InputPending:
+                    continue
                 except Blocked as exc:
                     self._reject(str(exc))
                 pending = None

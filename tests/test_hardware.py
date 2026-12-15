@@ -219,6 +219,10 @@ def test_stereo_playback_and_rx_lockout(rig):
         assert rig.audio.open.call_args_list[0].kwargs["input_device_index"] == 4
         assert rig.audio.open.call_args_list[1].kwargs["output_device_index"] == 2
         rig.capture(FRAME * 2)
+        with pytest.raises(hw.InputPending):
+            radio.set_ptt(True)
+        assert hw.win32.SETRTS not in rig.events
+        assert radio.read() == (FRAME, None)
         radio.set_ptt(True)
         for _ in range(50):
             rig.capture(FRAME * 2)

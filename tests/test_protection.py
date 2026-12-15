@@ -181,3 +181,21 @@ def test_release_crossing_deadline_still_aborts_session(monkeypatch):
     assert cancelled.is_set()
     assert len(reports) == 1
     assert "предел" in reports[0].lower()
+
+
+def test_guard_retries_release_without_waiting_for_audio_thread():
+    line = []
+    released = Event()
+    cancelled = Event()
+
+    def drive(active):
+        line.append(active)
+        if len(line) == 2:
+            raise OSError("USB")
+        if not active:
+            released.set()
+
+    with PTT(drive, cancelled, Budget(), Limits(), 1, print):
+        cancelled.set()
+        assert released.wait(1)
+    assert line == [True, False, False]

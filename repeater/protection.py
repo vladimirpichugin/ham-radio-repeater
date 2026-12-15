@@ -63,6 +63,10 @@ class Blocked(Exception):
     """Skip this message but keep listening."""
 
 
+class InputPending(Exception):
+    """The driver declined to key because newer frames must be checked first."""
+
+
 class PTT:
     """Single-use PTT lease. The guard can release the line even if play() hangs."""
 
@@ -99,6 +103,9 @@ class PTT:
                 raise Blocked("Передача отменена")
             try:
                 self.drive(True)
+            except InputPending:
+                self._done.set()
+                raise
             except BaseException:
                 # A driver failure can happen after the line has changed.
                 self._release()
@@ -109,7 +116,14 @@ class PTT:
         if self._done.is_set():
             return
         try:
-            self.drive(False)
+            try:
+                self.drive(False)
+            except Exception:
+                # The player may be stalled indefinitely. Retry here instead of
+                # relying on its eventual return and the device context closing.
+                self.cancelled.set()
+                self.drive(False)
+                self.report("Ошибка линии · PTT снят со второй попытки, сеанс прерван")
         except Exception as exc:
             self.cancelled.set()
             self.report(f"ОШИБКА · Снятие PTT не подтверждено · {exc}")

@@ -1,5 +1,6 @@
 """Exercise a full session with a scripted channel and no wall-clock sleeps."""
 
+import logging
 from collections import deque
 from concurrent.futures import Future
 from contextlib import nullcontext
@@ -181,7 +182,7 @@ def test_stop_during_playback_releases_ptt_without_rearming(bench):
     assert bench.session.status.repeated == 0
 
 
-def test_playback_error_releases_ptt_and_fails_session(bench):
+def test_playback_error_releases_ptt_and_fails_session(bench, caplog):
     def unplug():
         raise OSError("USB")
 
@@ -193,6 +194,11 @@ def test_playback_error_releases_ptt_and_fails_session(bench):
     assert bench.session.status.repeated == 0
     assert bench.session.cancelled.is_set()
     assert any("USB" in message for message in bench.messages)
+    [record] = [
+        r for r in caplog.records if r.name == engine.__name__ and r.levelno == logging.ERROR
+    ]
+    assert State.PLAY in record.getMessage()
+    assert record.exc_info and record.exc_info[0] is OSError
 
 
 def test_exhausted_duty_budget_rejects_before_ptt_and_resumes_rx(bench):
@@ -215,7 +221,7 @@ def test_archive_keeps_rx_gain_but_excludes_tx_processing_and_beep(bench):
     assert bench.played == [render(received, audio)]
 
 
-def test_archive_failure_does_not_interrupt_repeater(bench, monkeypatch):
+def test_archive_failure_does_not_interrupt_repeater(bench, monkeypatch, caplog):
     profile = replace(PROFILE, archive=ArchiveConfig(enabled=True))
     session = bench.configure(profile, simulate=False)
 
@@ -227,6 +233,40 @@ def test_archive_failure_does_not_interrupt_repeater(bench, monkeypatch):
     assert session.status.state == State.STOPPED
     assert session.status.repeated == 1
     assert any("disk full" in message for message in bench.messages)
+    [record] = [
+        r for r in caplog.records if r.name == engine.__name__ and r.levelno == logging.ERROR
+    ]
+    assert "сохранить" in record.getMessage()
+    assert record.exc_info and record.exc_info[0] is OSError
+
+
+def test_debug_logging_is_quiet_during_transmission_and_idle_frames(bench, caplog):
+    caplog.set_level(logging.DEBUG, logger="repeater")
+    bench.frames.extendleft([SILENCE] * 200)
+    idle_counts, ptt_counts = [], []
+    read = bench.read
+    drive = bench.set_ptt
+
+    def observe_read():
+        if len(bench.frames) > len(MESSAGE) + len(PAUSE):
+            idle_counts.append(len(caplog.records))
+        return read()
+
+    def observe_drive(active):
+        ptt_counts.append(len(caplog.records))
+        drive(active)
+
+    bench.read = observe_read
+    bench.set_ptt = observe_drive
+    bench.session.run()
+    assert bench.session.status.repeated == 1
+    assert len(set(idle_counts)) == 1
+    keyed, released = ptt_counts
+    assert keyed == released
+    records = [r for r in caplog.records if r.name == engine.__name__]
+    assert any("VOX" in r.getMessage() for r in records)
+    assert any("время передачи" in r.getMessage().lower() for r in records)
+    assert all("·" not in r.getMessage() for r in records)
 
 
 @pytest.mark.parametrize("source", ["VOX", "CTS"])

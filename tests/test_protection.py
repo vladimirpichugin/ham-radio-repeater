@@ -1,3 +1,4 @@
+import logging
 from threading import Event
 
 import pytest
@@ -95,7 +96,7 @@ def test_release_on_driver_or_audio_exception(monkeypatch, fail_during_keying):
     ("stop", "duty", "seconds"),
     [(True, 100, 0.25), (False, 100, 5), (False, 1, 4)],
 )
-def test_watchdog_releases_while_player_is_blocked(monkeypatch, stop, duty, seconds):
+def test_watchdog_releases_while_player_is_blocked(monkeypatch, stop, duty, seconds, caplog):
     now = 100.0
     monkeypatch.setattr("repeater.protection.monotonic", lambda: now)
     budget = Budget()
@@ -122,10 +123,12 @@ def test_watchdog_releases_while_player_is_blocked(monkeypatch, stop, duty, seco
     assert budget.used(now) == 2 + seconds
     assert len(reports) == 1
     assert ("Останов" if stop else "предел времени") in reports[0]
+    if not stop:
+        assert any(r.levelno == logging.WARNING and "PTT" in r.getMessage() for r in caplog.records)
 
 
 @pytest.mark.parametrize("stalled", [False, True])
-def test_unconfirmed_release_stops_and_reports_error(stalled):
+def test_unconfirmed_release_stops_and_reports_error(stalled, caplog):
     cancelled = Event()
     attempted = Event()
     reports = []
@@ -146,6 +149,10 @@ def test_unconfirmed_release_stops_and_reports_error(stalled):
     assert cancelled.is_set()
     assert len(reports) == 1
     assert "не подтверждено" in reports[0] and "USB" in reports[0]
+    assert any(
+        r.levelno == logging.ERROR and r.exc_info and "PTT" in r.getMessage()
+        for r in caplog.records
+    )
 
 
 def test_pre_cancelled_does_not_consume_budget_or_impose_cooling(monkeypatch):
@@ -183,7 +190,7 @@ def test_release_crossing_deadline_still_aborts_session(monkeypatch):
     assert "предел" in reports[0].lower()
 
 
-def test_guard_retries_release_without_waiting_for_audio_thread():
+def test_guard_retries_release_without_waiting_for_audio_thread(caplog):
     line = []
     released = Event()
     cancelled = Event()
@@ -199,3 +206,7 @@ def test_guard_retries_release_without_waiting_for_audio_thread():
         cancelled.set()
         assert released.wait(1)
     assert line == [True, False, False]
+    assert any(
+        r.levelno == logging.ERROR and r.exc_info and "Первая попытка" in r.getMessage()
+        for r in caplog.records
+    )

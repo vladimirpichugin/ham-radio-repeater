@@ -16,6 +16,8 @@ from .profiles import Profile
 from .protection import PTT, Blocked, Budget, InputPending
 from .simulator import Simulator
 
+logger = logging.getLogger(__name__)
+
 
 class State(StrEnum):
     OPENING = "Подключение"
@@ -76,13 +78,19 @@ class Session:
 
     def _reject(self, message: str):
         self._update(rejected=self.status.rejected + 1)
-        self.report(f"Пропуск · {message}")
+        logger.debug("Повтор отменён. %s.", message)
+        self.report(f"Повтор пропущен. {message}.")
 
     def _save(self, pcm: bytes):
         try:
             self.archive.save(pcm)
         except Exception as exc:
-            self.report(f"Ошибка записи архива · {exc}")
+            logger.exception(
+                "Не удалось сохранить запись длительностью %.2f с.", len(pcm) / (2 * RATE)
+            )
+            self.report(f"Не удалось сохранить запись в архиве. {exc}")
+        else:
+            logger.debug("В архиве сохранена запись длительностью %.2f с.", len(pcm) / (2 * RATE))
 
     def _transmit(self, radio: Radio | Simulator, pcm: bytes):
         limits = self.profile.limits
@@ -105,7 +113,12 @@ class Session:
         if self.cancelled.is_set():
             return
         self._update(state=State.LOCKOUT, repeated=self.status.repeated + 1)
-        self.report(f"Повтор завершён · PTT снят · {lease.elapsed:.2f} с")
+        logger.debug(
+            "После повтора длительностью %.2f с приём заблокирован на %d мс.",
+            lease.elapsed,
+            limits.lockout_ms,
+        )
+        self.report(f"Повтор завершён за {lease.elapsed:.2f} с. PTT снят.")
         if not self.cancelled.wait(limits.lockout_ms / 1000):
             radio.reset_input()
 
@@ -128,7 +141,13 @@ class Session:
                 pending = None
                 self._reject("Канал снова занят")
             if clip:
-                self.report(f"Принято · длительность с предзаписью {len(clip) / (2 * RATE):.2f} с")
+                duration = len(clip) / (2 * RATE)
+                logger.debug(
+                    "Принято сообщение длительностью %.2f с. Пауза перед повтором %d мс.",
+                    duration,
+                    config.limits.pause_ms,
+                )
+                self.report(f"Длительность принятого сообщения с предзаписью {duration:.2f} с.")
                 pending = Pending(
                     monotonic() + config.limits.pause_ms / 1000,
                     tasks.submit(render, clip, config.audio),
@@ -137,7 +156,8 @@ class Session:
                     if self._saving is None or self._saving.done():
                         self._saving = tasks.submit(self._save, clip)
                     else:
-                        self.report("Архив занят · запись пропущена")
+                        logger.warning("Запись пропущена. Архив сохраняет предыдущее сообщение.")
+                        self.report("Архив занят. Запись пропущена.")
 
             state = State.RECEIVE if detector.recording else State.LISTEN
             self._update(
@@ -157,8 +177,40 @@ class Session:
 
     def run(self):
         if self.cancelled.is_set():
+            logger.debug("Запуск отменён до открытия устройств.")
             self._update(state=State.STOPPED)
             return
+        mode = "Симулятор" if self.simulate else "Радиостанция"
+        vox = self.profile.vox
+        limits = self.profile.limits
+        logger.debug(
+            "Режим «%s». Детектор %s, атака %d мс, закрытие через %d мс тишины, предзапись %d мс.",
+            mode,
+            self.profile.hardware.cos,
+            vox.attack_ms,
+            vox.release_ms,
+            vox.pre_ms,
+        )
+        if self.profile.hardware.cos == "VOX":
+            logger.debug(
+                "Порог VOX %d dBFS, гистерезис %d дБ, усиление входа %d дБ.",
+                vox.threshold_db,
+                vox.hysteresis_db,
+                self.profile.audio.rx_db,
+            )
+        else:
+            logger.debug(
+                "Полярность COS %s.",
+                "обратная" if self.profile.hardware.cos_inverted else "прямая",
+            )
+        logger.debug(
+            "Предел TX %d с, допустимая доля передачи %d %%. "
+            "Задержки PTT до и после звука %d и %d мс.",
+            limits.tot_seconds,
+            limits.duty_percent,
+            limits.lead_ms,
+            limits.tail_ms,
+        )
         try:
             device = (
                 Simulator(self.profile.hardware.cos != "VOX")
@@ -170,9 +222,16 @@ class Session:
                 self._listen(opened, tasks)
         except Exception as exc:
             self.stop()
+            failed_state = self.status.state
             self._update(state=State.ERROR, rx_db=-120, tx_db=-120, detected=False)
-            logging.exception("Ошибка сеанса")
-            self.report(f"Ошибка · {exc}")
+            logger.exception("Сбой на этапе «%s» в режиме «%s».", failed_state, mode)
+            self.report(f"Ошибка на этапе «{failed_state}». {exc}")
         else:
             self._update(state=State.STOPPED, rx_db=-120, tx_db=-120, detected=False)
+            logger.debug(
+                "Сеанс завершён. Повторено %d сообщений, отклонено %d. Время передачи %.2f с.",
+                self.status.repeated,
+                self.status.rejected,
+                self.status.tx_seconds,
+            )
             self.report("Сеанс остановлен")

@@ -1,10 +1,13 @@
 """One transmitter, one monotonic clock. No device or GUI imports."""
 
+import logging
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
 from threading import Event, Lock, Thread
 from time import monotonic
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -28,7 +31,7 @@ class Limits:
             ("Охлаждение", self.cooling_seconds, 0, 300),
         ):
             if type(value) is not int or not low <= value <= high:
-                raise ValueError(f"{name} — целое число от {low} до {high}")
+                raise ValueError(f"Для параметра „{name}“ укажите целое число от {low} до {high}.")
 
 
 class Budget:
@@ -51,10 +54,20 @@ class Budget:
     def allowance(self, now: float, required: float, limits: Limits) -> float:
         remaining = self.WINDOW * limits.duty_percent / 100 - self.used(now)
         if self._intervals and now - self._intervals[-1][1] < limits.cooling_seconds:
+            logger.debug(
+                "До окончания охлаждения осталось %.2f с.",
+                limits.cooling_seconds - (now - self._intervals[-1][1]),
+            )
             raise Blocked("Пауза охлаждения")
         if required >= limits.tot_seconds:
+            logger.debug(
+                "Передача требует %.2f с при ограничении TOT %d с.", required, limits.tot_seconds
+            )
             raise Blocked("Сообщение не укладывается в TOT")
         if required >= remaining:
+            logger.debug(
+                "Передача требует %.2f с, доступно %.2f с за 10 минут.", required, max(0, remaining)
+            )
             raise Blocked("Исчерпан лимит TX за 10 минут")
         return min(remaining, limits.tot_seconds)
 
@@ -123,10 +136,12 @@ class PTT:
                 # relying on its eventual return and the device context closing.
                 self.cancelled.set()
                 self.drive(False)
-                self.report("Ошибка линии · PTT снят со второй попытки, сеанс прерван")
+                logger.exception("Первая попытка снять PTT не удалась. Повторная попытка успешна.")
+                self.report("PTT снят со второй попытки. Сеанс прерван.")
         except Exception as exc:
             self.cancelled.set()
-            self.report(f"ОШИБКА · Снятие PTT не подтверждено · {exc}")
+            logger.exception("Снятие PTT не подтверждено после двух попыток.")
+            self.report(f"Снятие PTT не подтверждено. {exc}")
             raise
         finally:
             end = monotonic()
@@ -135,7 +150,12 @@ class PTT:
             self._done.set()
         if end >= self._deadline and not self.cancelled.is_set():
             self.cancelled.set()
-            self.report("Достигнут предел времени TX · PTT снят")
+            logger.warning(
+                "PTT снят через %.3f с при допустимой длительности %.3f с.",
+                self.elapsed,
+                self._deadline - self._start,
+            )
+            self.report("Достигнут предел времени TX. PTT снят.")
 
     def _watch(self):
         while not self._done.is_set():
@@ -149,8 +169,19 @@ class PTT:
                         self._release()
                     except Exception:
                         return  # Already reported. The device context will retry on exit.
-                reason = "Достигнут предел времени TX" if remaining <= 0 else "Останов"
-                self.report(f"{reason} · watchdog снял PTT")
+                if remaining <= 0:
+                    logger.warning(
+                        "Сторожевой таймер снял PTT через %.3f с. Предел передачи %.3f с.",
+                        self.elapsed,
+                        self._deadline - self._start,
+                    )
+                    self.report("Достигнут предел времени TX. Сторожевой таймер снял PTT.")
+                else:
+                    logger.debug(
+                        "По запросу остановки сторожевой таймер снял PTT через %.3f с.",
+                        self.elapsed,
+                    )
+                    self.report("Останов по запросу. Сторожевой таймер снял PTT.")
                 return
             self._done.wait(min(remaining, 0.01))
 

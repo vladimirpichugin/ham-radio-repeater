@@ -1,6 +1,7 @@
 """Fake the OS interfaces, including port open. No audio or PTT reaches real devices."""
 
 import ctypes
+import logging
 from dataclasses import replace
 from threading import Event, Thread
 from types import SimpleNamespace
@@ -93,8 +94,10 @@ def rig(monkeypatch):
         port.is_open = True
 
     def close_port(port):
-        rig.events.append("close")
-        port.is_open = False
+        # IOBase can call close() again during a later test's garbage collection.
+        if port.is_open:
+            rig.events.append("close")
+            port.is_open = False
 
     def drive(handle, action):
         rig.events.append(action)
@@ -134,6 +137,25 @@ def test_discovery_ignores_loopback_and_ambiguous_names(rig):
     rig.records.append(dict(rig.records[1], index=8))
     assert hw.discover() == ({}, {}, ports)
     assert not rig.events
+
+
+def test_debug_hardware_logs_formats_but_not_device_ids_or_audio(rig, caplog):
+    config = replace(CONFIG, input_id="private-id", output_id="second-private-id")
+    rig.endpoints[0][0].id = config.output_id
+    rig.endpoints[1][0].id = config.input_id
+    caplog.set_level(logging.DEBUG, logger=hw.__name__)
+    with hw.Radio(config) as radio:
+        before = len(caplog.records)
+        for _ in range(50):
+            rig.capture(FRAME * 2)
+            radio.read()
+        radio.set_ptt(True)
+        radio.play(FRAME, Event(), lambda db: None)
+        radio.set_ptt(False)
+        assert len(caplog.records) == before
+    assert "48000 Гц" in caplog.text and "RTS" in caplog.text
+    assert "private-id" not in caplog.text
+    assert "·" not in caplog.text
 
 
 @pytest.mark.parametrize("changes", [{"input_id": "lost"}, {"output_id": "lost"}, {"port": "COM9"}])

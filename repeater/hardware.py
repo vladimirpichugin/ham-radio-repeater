@@ -1,6 +1,7 @@
 """Windows WASAPI and USB-2-RIG adapters. Only PTT may be released cross-thread."""
 
 import ctypes
+import logging
 import re
 from collections import Counter, defaultdict, deque
 from collections.abc import Callable
@@ -19,6 +20,8 @@ from serial.tools import list_ports
 
 from .audio import RATE, SAMPLES, level_db
 from .protection import InputPending
+
+logger = logging.getLogger(__name__)
 
 # PKEY_DeviceInterface_FriendlyName survives renaming the Windows endpoint.
 _ADAPTER_NAME = "{026E516E-B814-414B-83CD-856D6FEF4822} 2"
@@ -55,7 +58,7 @@ class _Device:
 
     @property
     def label(self) -> str:
-        return f"{self.name} · {self.rate} Гц · {self.channels} кан."
+        return f"{self.name} ({self.rate} Гц, {self.channels} кан.)"
 
 
 def _match(endpoints, records, channels_key) -> dict[str, _Device]:
@@ -87,13 +90,20 @@ def _audio_system():
             records = list(audio.get_device_info_generator_by_host_api(host_api_type=pa.paWASAPI))
             inputs = _match(AudioUtilities.GetAllDevices(1, 1), records, "maxInputChannels")
             outputs = _match(AudioUtilities.GetAllDevices(0, 1), records, "maxOutputChannels")
+            logger.debug(
+                "Для WASAPI доступно %d входов и %d выходов с уникальными именами.",
+                len(inputs),
+                len(outputs),
+            )
             yield audio, inputs, outputs
     finally:
         comtypes.CoUninitialize()
 
 
 def _ports() -> dict[str, str]:
-    return {p.device: p.description or p.device for p in sorted(list_ports.comports())}
+    ports = {p.device: p.description or p.device for p in sorted(list_ports.comports())}
+    logger.debug("Обнаружено %d COM-портов.", len(ports))
+    return ports
 
 
 def discover() -> tuple[dict[str, str], dict[str, str], dict[str, str]]:
@@ -114,12 +124,12 @@ class _ControlPort(serial.Serial):
         else:
             action = win32.SETDTR if high else win32.CLRDTR
         if not win32.EscapeCommFunction(self._port_handle, action):
-            raise OSError(f"{self.port} · не удалось переключить {line}.")
+            raise OSError(f"Не удалось переключить {line} на порту {self.port}.")
 
     def sense(self, line: str) -> bool:
         flags = win32.DWORD()
         if not win32.GetCommModemStatus(self._port_handle, ctypes.byref(flags)):
-            raise OSError(f"{self.port} · не удалось прочитать {line}.")
+            raise OSError(f"Не удалось прочитать {line} на порту {self.port}.")
         mask = {"CTS": win32.MS_CTS_ON, "DCD": win32.MS_RLSD_ON, "DSR": win32.MS_DSR_ON}
         return bool(flags.value & mask[line])
 
@@ -145,12 +155,16 @@ class Radio:
             if cfg.port not in _ports():
                 raise OSError(f"Порт {cfg.port} недоступен.")
             source, target = inputs[cfg.input_id], outputs[cfg.output_id]
-            for dev in (source, target):
+            for direction, dev in (("Вход", source), ("Выход", target)):
                 if dev.rate != RATE or dev.channels not in (1, 2):
-                    raise OSError(f"Требуется 48 кГц, моно или стерео. Выбрано «{dev.label}».")
+                    raise OSError(
+                        f"{direction} работает на частоте {dev.rate} Гц ({dev.channels} кан.). "
+                        "Требуется 48 кГц, моно или стерео."
+                    )
 
             self._rx_channels = source.channels
             self._tx_channels = target.channels
+            logger.debug("Открытие входа WASAPI (%d Гц, %d кан.).", source.rate, source.channels)
             self._rx = audio.open(
                 input=True,
                 input_device_index=source.index,
@@ -160,6 +174,7 @@ class Radio:
                 frames_per_buffer=SAMPLES,
                 stream_callback=self._capture,
             )
+            logger.debug("Открытие выхода WASAPI (%d Гц, %d кан.).", target.rate, target.channels)
             self._tx = audio.open(
                 output=True,
                 output_device_index=target.index,
@@ -175,6 +190,11 @@ class Radio:
             self._port.port = cfg.port
             self._port.rts = cfg.ptt == "RTS" and cfg.ptt_inverted
             self._port.dtr = cfg.ptt == "DTR" and cfg.ptt_inverted
+            logger.debug(
+                "Открытие COM-порта. Для PTT выбрана линия %s, полярность %s.",
+                cfg.ptt,
+                "обратная" if cfg.ptt_inverted else "прямая",
+            )
             self._port.open()
             stack.callback(self._disconnect)
             self.set_ptt(False)
@@ -184,6 +204,7 @@ class Radio:
 
     def __exit__(self, *exc):
         self._resources.close()  # Release PTT before PortAudio closes its streams.
+        logger.debug("COM-порт и аудиопотоки закрыты.")
 
     def _disconnect(self):
         with self._ptt_lock:
@@ -196,9 +217,12 @@ class Radio:
         now = monotonic()
         if now >= self._check_at:
             devices = AudioUtilities.GetDeviceEnumerator()
-            for key in (self.config.input_id, self.config.output_id):
+            for direction, key in (
+                ("Вход", self.config.input_id),
+                ("Выход", self.config.output_id),
+            ):
                 if devices.GetDevice(key).GetState() != 1:
-                    raise OSError("Аудиоустройство отключено.")
+                    raise OSError(f"{direction} WASAPI недоступен. Аудиоустройство отключено.")
             if not self._rx.is_active():
                 raise OSError("Поток записи WASAPI остановлен.")
             _ = self._port.in_waiting  # ClearCommError checks USB health even in VOX mode.
@@ -240,7 +264,7 @@ class Radio:
             if not self._ready.wait_for(lambda: self._frames, timeout=1):
                 raise OSError("Звуковой вход не отвечает.")
             if len(self._frames) == self._frames.maxlen:
-                raise OSError("Переполнение очереди записи.")
+                raise OSError(f"Переполнение очереди записи. Накоплено {len(self._frames)} кадров.")
             data = self._frames.popleft()
         if data is None:
             raise OSError("Потерян кадр записи WASAPI.")
@@ -282,7 +306,10 @@ class Radio:
                 if not active:
                     completed = cursor == len(pcm)
                     if not completed and not cancelled.is_set():
-                        raise OSError("Воспроизведение WASAPI прервано.")
+                        raise OSError(
+                            "Воспроизведение WASAPI прервано. "
+                            f"Передано {cursor // 2} из {len(pcm) // 2} отсчётов."
+                        )
                     return
                 if monotonic() - changed > 1:
                     raise OSError("Звуковой выход не отвечает.")

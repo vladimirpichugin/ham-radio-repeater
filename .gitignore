@@ -13,3 +13,8 @@ dist/
 htmlcov/
 *.log
 *.wav
+
+# Local project materials
+/task.md
+/development-notes.md
+/docs/overview.png

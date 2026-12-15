@@ -5,7 +5,7 @@ import re
 from collections import Counter, defaultdict, deque
 from collections.abc import Callable
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from threading import Condition, Event, Lock
 from time import monotonic
 
@@ -18,6 +18,9 @@ from serial import win32
 from serial.tools import list_ports
 
 from .audio import RATE, SAMPLES, level_db
+
+# PKEY_DeviceInterface_FriendlyName survives renaming the Windows endpoint.
+_ADAPTER_NAME = "{026E516E-B814-414B-83CD-856D6FEF4822} 2"
 
 
 @dataclass(frozen=True)
@@ -47,6 +50,7 @@ class _Device:
     index: int
     rate: int
     channels: int
+    adapter_name: str = ""
 
     @property
     def label(self) -> str:
@@ -64,7 +68,10 @@ def _match(endpoints, records, channels_key) -> dict[str, _Device]:
                 _Device(r["name"], r["index"], int(r["defaultSampleRate"]), r[channels_key])
             )
     return {
-        d.id: candidates[d.FriendlyName][0]
+        d.id: replace(
+            candidates[d.FriendlyName][0],
+            adapter_name=getattr(d, "properties", {}).get(_ADAPTER_NAME) or "",
+        )
         for d in endpoints
         if counts[d.FriendlyName] == 1 and len(candidates[d.FriendlyName]) == 1
     }

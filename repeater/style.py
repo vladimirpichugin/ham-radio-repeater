@@ -66,7 +66,8 @@ QPushButton#nav {
 QPushButton#nav:hover { background: #1b3851; }
 QPushButton#nav:checked { color: white; background: #245067; font-weight: 650; }
 QPushButton:focus, QComboBox:focus, QSpinBox:focus, QLineEdit:focus { border-color: #098270; }
-QPushButton:disabled, QComboBox:disabled, QSpinBox:disabled, QLineEdit:disabled {
+QPushButton#primary:disabled, QPushButton#danger:disabled, QPushButton:disabled,
+QComboBox:disabled, QSpinBox:disabled, QLineEdit:disabled {
     color: #8192a3; background: #edf2f6; border-color: #dce5eb;
 }
 QCheckBox:disabled { color: #8496a7; }

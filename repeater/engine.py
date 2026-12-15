@@ -39,6 +39,7 @@ class Status:
     repeated: int = 0
     rejected: int = 0
     tx_seconds: float = 0
+    keyed_at: float | None = None
 
 
 @dataclass
@@ -91,6 +92,7 @@ class Session:
         self._update(state=State.KEY, rx_db=-120, detected=False)
         try:
             with lease:
+                self._update(keyed_at=monotonic())
                 if self.cancelled.wait(limits.lead_ms / 1000):
                     return
                 self._update(state=State.PLAY)
@@ -99,7 +101,7 @@ class Session:
                 if self.cancelled.wait(limits.tail_ms / 1000):
                     return
         finally:
-            self._update(tx_seconds=self.status.tx_seconds + lease.elapsed)
+            self._update(tx_seconds=self.status.tx_seconds + lease.elapsed, keyed_at=None)
         if self.cancelled.is_set():
             return
         self._update(state=State.LOCKOUT, repeated=self.status.repeated + 1)
@@ -126,7 +128,7 @@ class Session:
                 pending = None
                 self._reject("Канал снова занят")
             if clip:
-                self.report(f"Принято · {len(clip) / (2 * RATE):.2f} с с предзаписью")
+                self.report(f"Принято · длительность с предзаписью {len(clip) / (2 * RATE):.2f} с")
                 pending = Pending(
                     monotonic() + config.limits.pause_ms / 1000,
                     tasks.submit(render, clip, config.audio),

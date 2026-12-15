@@ -2,7 +2,7 @@
 
 from collections.abc import Callable
 from threading import Event
-from time import sleep
+from time import monotonic, sleep
 
 import numpy as np
 
@@ -29,10 +29,12 @@ class Simulator:
         self.keyed = active
 
     def reset_input(self):
+        self._next_frame = monotonic()
         self._position = -RATE  # A second of silence before the first signal.
 
     def read(self) -> tuple[bytes, bool | None]:
-        sleep(FRAME_MS / 1000)
+        self._next_frame += FRAME_MS / 1000
+        sleep(max(0, self._next_frame - monotonic()))
         pos = self._position
         signal = 0 <= pos < len(self._tone) // 2
         data = self._tone[2 * pos : 2 * (pos + SAMPLES)] if signal else bytes(2 * SAMPLES)
@@ -40,8 +42,11 @@ class Simulator:
         return data, signal if self.use_cos else None
 
     def play(self, pcm: bytes, cancelled: Event, meter: Callable[[float], None]):
+        # Absolute deadlines keep Windows timer rounding from accumulating per frame.
+        started = monotonic()
         for i in range(0, len(pcm), 2 * SAMPLES):
             chunk = pcm[i : i + 2 * SAMPLES]
             meter(level_db(chunk))
-            if cancelled.wait(len(chunk) / (RATE * 2)):
+            end = started + (i + len(chunk)) / (RATE * 2)
+            if cancelled.wait(max(0, end - monotonic())):
                 return

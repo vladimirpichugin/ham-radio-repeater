@@ -110,6 +110,9 @@ class Window(QMainWindow):
         self._load(profiles.current)
         self._navigate(0)
         self._busy(False)
+        bar = self.statusBar()
+        bar.messageChanged.connect(lambda text: bar.setVisible(bool(text)))
+        bar.hide()
         self._log("Программа готова. Симулятор работает без подключения к станции.")
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._tick)
@@ -466,7 +469,8 @@ class Window(QMainWindow):
         status = self.session.status if self.session else Status(state=State.STOPPED)
         self.state.setText(status.state)
         self.values[1].setText(str(status.repeated))
-        self.values[2].setText(_clock(status.tx_seconds))
+        current_tx = 0 if status.keyed_at is None else monotonic() - status.keyed_at
+        self.values[2].setText(_clock(status.tx_seconds + current_tx))
         self.values[3].setText(str(status.rejected))
         if not self._began:
             self.values[0].setText(_clock(0))

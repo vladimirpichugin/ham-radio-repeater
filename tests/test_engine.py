@@ -89,6 +89,7 @@ def bench(monkeypatch, tmp_path):
     monkeypatch.setattr(engine, "Radio", lambda config: b)
     monkeypatch.setattr(engine, "ThreadPoolExecutor", lambda **kw: nullcontext(b))
     monkeypatch.setattr(engine, "monotonic", lambda: b.now)
+    monkeypatch.setattr(simulator, "monotonic", lambda: b.now)
     monkeypatch.setattr(protection, "monotonic", lambda: b.now)
     return b
 
